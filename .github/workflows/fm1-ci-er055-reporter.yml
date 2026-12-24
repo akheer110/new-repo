@@ -1,0 +1,42 @@
+name: FM1 CI ER055 Completion Reporter
+ 
+on:
+  workflow_run:
+    workflows:
+      - FM1 CI ER055 Missing SBOM Test
+    types:
+      - completed
+ 
+permissions:
+  contents: read
+  actions: read
+ 
+jobs:
+  report-ci-result:
+    if: >-
+      ${{
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download SBOM evidence from source run
+        uses: actions/download-artifact@v4
+        with:
+          name: fm1-er055-sbom-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: er055-evidence
+ 
+      - name: Verify SBOM evidence and report ER-055 to ZeroUI
+        shell: bash
+        env:
+          FM1_URL: ${{ vars.FM1_PUBLIC_BASE_URL }}
+          FM1_TOKEN: ${{ secrets.FM1_SIGNAL_INTAKE_AUTH_TOKEN }}
+          GH_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TENANT_ID: ${{ vars.FM1_TENANT_ID }}
+          RELEASE_ID: ${{ vars.FM1_RELEASE_ID }}
+          RECHECK_BLOCKER_ID: ${{ vars.FM1_ER055_RECHECK_BLOCKER_ID }}
+          RECHECK_EVENT_ID: ${{ vars.FM1_ER055_RECHECK_EVENT_ID }}
