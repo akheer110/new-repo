@@ -1,0 +1,139 @@
+
+name: FM1 CI ER020 Artifact Signature Test
+
+run-name: ER020 ${{ inputs.mode }} artifact signature fixture
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Artifact signature test mode
+        required: true
+        default: unsigned
+        type: choice
+        options:
+          - unsigned
+          - signed
+
+permissions:
+  contents: read
+
+jobs:
+  artifact-signature:
+    name: FM1 ER020 Artifact Signature Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Generate artifact and verify signature evidence
+        shell: bash
+        env:
+          TEST_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p er020-evidence
+
+          python3 - <<'PY'
+          from zipfile import ZipFile, ZIP_DEFLATED
+
+          with ZipFile(
+              'er020-evidence/artifact.zip',
+              'w',
+              compression=ZIP_DEFLATED
+          ) as archive:
+              archive.writestr(
+                  'payload.txt',
+                  'ZeroUI ER020 controlled artifact, version 1\n'
+              )
+          PY
+
+          if [ "$TEST_MODE" = "signed" ]; then
+            KEY_DIR="$(mktemp -d)"
+            trap 'rm -rf "$KEY_DIR"' EXIT
+
+            openssl genpkey \
+              -algorithm RSA \
+              -pkeyopt rsa_keygen_bits:2048 \
+              -out "$KEY_DIR/private.pem"
+
+            openssl pkey \
+              -in "$KEY_DIR/private.pem" \
+              -pubout \
+              -out er020-evidence/signer-public.pem
+
+            openssl dgst -sha256 \
+              -sign "$KEY_DIR/private.pem" \
+              -out er020-evidence/artifact.sig \
+              er020-evidence/artifact.zip
+
+            openssl dgst -sha256 \
+              -verify er020-evidence/signer-public.pem \
+              -signature er020-evidence/artifact.sig \
+              er020-evidence/artifact.zip
+
+          elif [ "$TEST_MODE" != "unsigned" ]; then
+            echo "Invalid test mode"
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          proof = Path('er020-evidence')
+          artifact = proof / 'artifact.zip'
+          signature = proof / 'artifact.sig'
+          public_key = proof / 'signer-public.pem'
+          mode = os.environ['TEST_MODE']
+
+          def digest(path):
+              if path.is_file():
+                  return hashlib.sha256(
+                      path.read_bytes()
+                  ).hexdigest()
+              return None
+
+          if mode == 'unsigned':
+              assert not signature.exists()
+              assert not public_key.exists()
+          else:
+              assert signature.is_file()
+              assert public_key.is_file()
+
+          summary = {
+              'schema': 'zeroui.er020.artifact_signature_fixture.v1',
+              'scope': 'controlled_zip_signature_fixture',
+              'signer_scope': 'ephemeral_test_key_not_trusted_production',
+              'mode': mode,
+              'run_id': os.environ['GITHUB_RUN_ID'],
+              'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
+              'commit_sha': os.environ['GITHUB_SHA'],
+              'artifact_name': artifact.name,
+              'artifact_built': artifact.is_file(),
+              'artifact_sha256': digest(artifact),
+              'signature_required': True,
+              'signature_present': signature.is_file(),
+              'signature_scheme': 'RSA-SHA256' if mode == 'signed' else None,
+              'public_key_present': public_key.is_file(),
+              'signature_sha256': digest(signature),
+              'public_key_sha256': digest(public_key),
+              'signature_verified': mode == 'signed'
+          }
+
+          (proof / 'summary.json').write_text(
+              json.dumps(summary, indent=2),
+              encoding='utf-8'
+          )
+
+          print(json.dumps(summary, indent=2))
+          PY
+
+      - name: Upload artifact signature evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: fm1-er020-signature-${{ github.run_id }}-${{ github.run_attempt }}
+          path: er020-evidence/
+          if-no-files-found: error
+          retention-days: 7
