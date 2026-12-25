@@ -1,0 +1,34 @@
+name: FM1 ER-057 Promotion Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-promotion:
+    name: Prepare promotion
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Prepare controlled promotion
+        run: |
+          echo "ER-057 promotion test"
+          echo "Target environment: dev"
+          echo "Commit SHA: $GITHUB_SHA"
+          echo "Promotion requested"
+
+  promotion-gate:
+    name: Development promotion gate
+    needs: prepare-promotion
+    runs-on: ubuntu-latest
+
+    environment:
+      name: dev
+
+    steps:
+      - name: Promotion approved
+        run: |
+          echo "Development promotion approved"
+          echo "No actual application deployment performed"
