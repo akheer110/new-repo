@@ -1,0 +1,213 @@
+
+name: FM1 CI ER027 Policy Gate Test
+run-name: ER027 ${{ inputs.mode }} contract policy gate fixture
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Contract verification failure or corrected contract'
+        required: true
+        type: choice
+        options:
+          - fail
+          - pass
+        default: fail
+
+permissions:
+  contents: read
+
+jobs:
+  policy-gate-test:
+    name: FM1 ER027 Contract Policy Gate Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Execute contract validation and record evidence
+        shell: bash
+        env:
+          TEST_MODE: ${{ inputs.mode }}
+          TARGET_RUN_ID: ${{ github.run_id }}
+          TARGET_ATTEMPT: ${{ github.run_attempt }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          mode = os.environ['TEST_MODE']
+
+          if mode not in ('fail', 'pass'):
+              raise SystemExit('Unexpected test mode')
+
+          proof = Path('er027-evidence')
+          proof.mkdir(exist_ok=True)
+
+          properties = {
+              'id': {'type': 'string'},
+              'status': {'type': 'string'}
+          }
+
+          required = ['id', 'status']
+
+          if mode == 'pass':
+              properties['email'] = {'type': 'string'}
+              required.append('email')
+
+          provider = {
+              'openapi': '3.0.3',
+              'info': {
+                  'title': 'Customer API Provider',
+                  'version': '1.0.0'
+              },
+              'paths': {
+                  '/customers/{id}': {
+                      'get': {
+                          'responses': {
+                              '200': {
+                                  'description': 'Customer record',
+                                  'content': {
+                                      'application/json': {
+                                          'schema': {
+                                              'type': 'object',
+                                              'required': required,
+                                              'properties': properties
+                                          }
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          consumer = {
+              'consumer': 'order-service',
+              'provider': 'customer-service',
+              'interaction': 'GET /customers/{id}',
+              'required_response_fields': [
+                  'id',
+                  'email',
+                  'status'
+              ]
+          }
+
+          provider_path = proof / 'provider-openapi.json'
+          consumer_path = proof / 'consumer-contract.json'
+
+          provider_path.write_text(
+              json.dumps(provider, indent=2),
+              encoding='utf-8'
+          )
+
+          consumer_path.write_text(
+              json.dumps(consumer, indent=2),
+              encoding='utf-8'
+          )
+
+          provider_data = json.loads(
+              provider_path.read_text(encoding='utf-8')
+          )
+
+          consumer_data = json.loads(
+              consumer_path.read_text(encoding='utf-8')
+          )
+
+          schema = (
+              provider_data['paths']['/customers/{id}']
+              ['get']['responses']['200']['content']
+              ['application/json']['schema']
+          )
+
+          provider_properties = schema['properties']
+          consumer_required = consumer_data[
+              'required_response_fields'
+          ]
+
+          violations = []
+
+          for field in consumer_required:
+              if field not in provider_properties:
+                  violations.append({
+                      'rule': 'required_consumer_field_missing_in_provider',
+                      'field': field
+                  })
+
+          passed = len(violations) == 0
+
+          expected_failure = [{
+              'rule': 'required_consumer_field_missing_in_provider',
+              'field': 'email'
+          }]
+
+          if mode == 'fail' and violations != expected_failure:
+              raise SystemExit('Unexpected contract failure evidence')
+
+          if mode == 'pass' and not passed:
+              raise SystemExit('Corrected contract validation failed')
+
+          evidence = {
+              'schema': 'zeroui.er027.contract_fixture.v1',
+              'scope': 'controlled_provider_consumer_contract_fixture',
+              'mode': mode,
+              'run_id': os.environ['TARGET_RUN_ID'],
+              'run_attempt': os.environ['TARGET_ATTEMPT'],
+              'commit_sha': os.environ['TARGET_SHA'],
+              'provider_sha256': hashlib.sha256(
+                  provider_path.read_bytes()
+              ).hexdigest(),
+              'consumer_sha256': hashlib.sha256(
+                  consumer_path.read_bytes()
+              ).hexdigest(),
+              'event_type_id': 'ci.policy_gate.failed',
+              'policy_gate_family': 'contract',
+              'check_family': 'contract',
+              'policy_gate_id': 'contract_verification',
+              'policy_gate_name': 'Provider/consumer contract verification',
+              'policy_scope': 'provider_consumer_contracts',
+              'policy_engine': 'zeroui-contract-schema-verifier',
+              'required_gate': True,
+              'provider': 'customer-service',
+              'consumer': 'order-service',
+              'contract_check_failed': not passed,
+              'contract_check_passed': passed,
+              'contract_verification_passed': passed,
+              'schema_check_passed': passed,
+              'breaking_change_count': len(violations),
+              'violation_count': len(violations),
+              'policy_violations': violations,
+              'violations': violations,
+              'validation_passed': passed,
+              'scan_passed': passed,
+              'policy_gate_passed': passed,
+              'reason': (
+                  'contract_verification_passed'
+                  if passed else
+                  'contract_verification_failed'
+              )
+          }
+
+          (proof / 'summary.json').write_text(
+              json.dumps(evidence, indent=2),
+              encoding='utf-8'
+          )
+
+          print('Mode:', mode)
+          print('Provider fields:', list(provider_properties))
+          print('Consumer required fields:', consumer_required)
+          print('Contract violations:', json.dumps(violations))
+          print('Contract validation passed:', passed)
+          print('Policy gate passed:', passed)
+          print(json.dumps(evidence, indent=2))
+          PY
+
+      - name: Upload contract verification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: fm1-er027-policy-gate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: er027-evidence/
+          if-no-files-found: error
+          retention-days: 7
